@@ -2,6 +2,12 @@
 
 Mynd was called KKomic through version 0.2.5. New versions are listed first.
 
+## 0.3.1
+
+- Made Extra Large grid covers 20% wider than Large.
+- Smoothed mouse-wheel scrolling in the filmstrip while keeping the same scroll distance.
+- Shortened the delay between wheel page turns from 180 ms to 90 ms and kept one turn pending during quick scrolls.
+
 ## 0.3.0
 
 - Evened out library header spacing and aligned the tag icon, folder path, and collection count.

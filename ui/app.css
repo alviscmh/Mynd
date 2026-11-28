@@ -109,7 +109,7 @@
   #kkomic-viewer .collection[data-cover-size="small"] { --cover-width: 90px; --cover-height: 148px; }
   #kkomic-viewer .collection[data-cover-size="medium"] { --cover-width: 112px; --cover-height: 184px; }
   #kkomic-viewer .collection[data-cover-size="large"] { --cover-width: 152px; --cover-height: 238px; }
-  #kkomic-viewer .collection[data-cover-size="extra-large"] { --cover-width: 169px; --cover-height: 267px; }
+  #kkomic-viewer .collection[data-cover-size="extra-large"] { --cover-width: 182.4px; --cover-height: 286px; }
   #kkomic-viewer .collection[data-cover-gap="narrow"] { --cover-gap: 5px; }
   #kkomic-viewer .collection[data-cover-gap="wide"] { --cover-gap: 18px; }
   #kkomic-viewer .collection[data-title-lines="1"] { --title-lines: 1; }

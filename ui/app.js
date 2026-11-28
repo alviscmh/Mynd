@@ -9,6 +9,7 @@
 
   const desktop = window.desktop;
   const archiveFormats = new Set(['CBZ', 'CBR', 'PDF']);
+  const wheelTurnDelay = 90;
   const libraryRoot = { id: 'libraries', title: 'Library folders', type: 'folder' };
   let byId = { libraries: libraryRoot };
   let sourcePaths = {};
@@ -76,10 +77,12 @@
   let waitingForLibrary = Boolean(desktop);
   let reportedLibraryFrame = false;
   let filmVolume = '';
+  let filmScroll;
   let clickGesture = null;
   let wheelDelta = 0;
   let lastWheel = 0;
-  let wheelTurn = 0;
+  let wheelTurn = -Infinity;
+  let queuedWheelTurn;
   let settingsSection = 'appearance';
   let detachPreparing = false;
   let dividerDrag = null;
@@ -498,6 +501,19 @@
     $('.page-grid-size output').value = value;
   }
 
+  function stopFilmScroll() {
+    if (filmScroll) cancelAnimationFrame(filmScroll.frame);
+    filmScroll = null;
+  }
+
+  function animateFilmScroll(now) {
+    const progress = Math.max(0, Math.min(1, (now - filmScroll.at) / 120));
+    const eased = 1 - (1 - progress) ** 3;
+    filmItems.scrollLeft = filmScroll.start + (filmScroll.target - filmScroll.start) * eased;
+    if (progress === 1) filmScroll = null;
+    else filmScroll.frame = requestAnimationFrame(animateFilmScroll);
+  }
+
   function renderFilmstrip() {
     filmstrip.dataset.size = state.prefs.filmSize;
     const visible = state.prefs.filmstripOpen === true && current().pages > 0;
@@ -506,9 +522,10 @@
     filmToggle.setAttribute('aria-expanded', visible);
     filmToggle.setAttribute('aria-label', visible ? 'Hide filmstrip' : 'Show filmstrip');
     filmToggle.title = filmToggle.getAttribute('aria-label');
-    if (!visible) return;
+    if (!visible) { stopFilmScroll(); return; }
     const version = state.current + ':' + current().revision + ':' + current().pages;
     if (filmVolume !== version) {
+      stopFilmScroll();
       filmItems.innerHTML = thumbnails();
       filmVolume = version;
     }
@@ -519,7 +536,10 @@
       active.setAttribute('aria-current', 'page');
       const frame = filmItems.getBoundingClientRect();
       const tile = active.getBoundingClientRect();
-      if (tile.left < frame.left || tile.right > frame.right) filmItems.scrollLeft += tile.left + tile.width / 2 - frame.left - frame.width / 2;
+      if (tile.left < frame.left || tile.right > frame.right) {
+        stopFilmScroll();
+        filmItems.scrollLeft += tile.left + tile.width / 2 - frame.left - frame.width / 2;
+      }
     }
   }
 
@@ -558,7 +578,7 @@
     $('.reader-empty').hidden = Boolean(entry.pages);
     $('.reader-empty [data-action="add-source"]').hidden = waitingForLibrary || state.sources.length > 0 || role === 'reader';
     $('.reader-empty-text').textContent = waitingForLibrary ? 'Scanning your library…' : state.sources.length ? 'Choose a volume from your library.' : 'Add a folder to start your library.';
-    if (!entry.pages) { zoomPill.hidden = true; pages.replaceChildren(); refreshIcons(); return; }
+    if (!entry.pages) { stopFilmScroll(); zoomPill.hidden = true; pages.replaceChildren(); refreshIcons(); return; }
     $('.reading-title').textContent = entry.title;
     $('.reading-title').title = [...pathTo(entry.parent).slice(1).map((parent) => parent.title), entry.title].join(' / ');
     $('.reading-path').textContent = entry.format === 'Image folder' ? '' : entry.format;
@@ -732,6 +752,7 @@
   }
 
   function doubleZoom(point) {
+    cancelWheelTurn();
     if (detailZoomOpen) {
       detailZoomOpen = false;
       changeZoom(state.prefs.defaultScale, point);
@@ -757,6 +778,7 @@
 
   function movePage(target) {
     if (!current().pages) return;
+    cancelWheelTurn();
     cancelPageClick();
     zoomAnimation?.cancel();
     fixedZoomScroll = null;
@@ -821,6 +843,7 @@
   }
 
   async function openVolume(id, keepReader = false) {
+    cancelWheelTurn();
     cancelPageClick();
     const request = ++openSequence;
     const entry = byId[id];
@@ -903,6 +926,7 @@
   function closeComic() {
     const id = state.current;
     openSequence++;
+    cancelWheelTurn();
     zoomAnimation?.cancel();
     detailZoomOpen = false;
     prefetched = [];
@@ -1544,11 +1568,21 @@
     resizePageGrid();
   });
   filmItems.addEventListener('wheel', (event) => {
-    if (event.ctrlKey || Math.abs(event.deltaX) >= Math.abs(event.deltaY) || filmItems.scrollWidth <= filmItems.clientWidth) return;
+    const max = filmItems.scrollWidth - filmItems.clientWidth;
+    if (event.ctrlKey || Math.abs(event.deltaX) >= Math.abs(event.deltaY) || max <= 0) {
+      stopFilmScroll();
+      return;
+    }
     event.preventDefault();
     const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? filmItems.clientWidth : 1;
-    filmItems.scrollLeft += event.deltaY * unit;
+    const start = filmItems.scrollLeft;
+    const target = Math.max(0, Math.min(max, (filmScroll?.target ?? start) + event.deltaY * unit));
+    stopFilmScroll();
+    if (reducedMotion.matches) filmItems.scrollLeft = target;
+    else if (target !== start) filmScroll = { start, target, at: performance.now(), frame: requestAnimationFrame(animateFilmScroll) };
   }, { passive: false });
+  filmItems.addEventListener('pointerdown', stopFilmScroll);
+  filmItems.addEventListener('keydown', stopFilmScroll);
   scrubber.addEventListener('input', () => movePage(Number(scrubber.value)));
   zoomSlider.addEventListener('pointerdown', () => {
     zoomPill.dataset.dragging = 'true';
@@ -1603,6 +1637,11 @@
     clickGesture = null;
   }
 
+  function cancelWheelTurn() {
+    clearTimeout(queuedWheelTurn);
+    wheelDelta = 0;
+  }
+
   viewport.addEventListener('click', (event) => {
     if (!event.target.closest('.comic-page') || event.ctrlKey || event.shiftKey || event.altKey || event.metaKey || suppressArtClick) return;
     const now = performance.now();
@@ -1631,26 +1670,38 @@
   viewport.addEventListener('wheel', (event) => {
     if (!event.deltaY) return;
     if (detailZoomOpen && Math.abs(event.deltaY) >= Math.abs(event.deltaX)) {
+      cancelWheelTurn();
       wheelZoom(event, event);
       return;
     }
     if (event.ctrlKey) {
+      cancelWheelTurn();
       event.preventDefault();
       stepZoom(event.deltaY < 0 ? 1 : -1, event);
       return;
     }
     if (scrolling() || !current().pages || event.shiftKey || event.altKey || event.metaKey || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
     event.preventDefault();
+    clearTimeout(queuedWheelTurn);
     const now = performance.now();
     if (now - lastWheel > 120 || (wheelDelta && Math.sign(wheelDelta) !== Math.sign(event.deltaY))) wheelDelta = 0;
     lastWheel = now;
-    if (now - wheelTurn < 180 && wheelTurn) return;
     wheelDelta += event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? viewport.clientHeight : 1);
     if (Math.abs(wheelDelta) < 36) return;
-    wheelTurn = now;
     const direction = Math.sign(wheelDelta);
-    wheelDelta = 0;
-    step(direction);
+    // Keep at most one pending turn. A burst mustn't keep turning pages after the wheel stops.
+    wheelDelta = direction * 36;
+    const volume = state.current;
+    const layout = state.reader.layout;
+    const turn = () => {
+      wheelDelta = 0;
+      if (state.current !== volume || state.reader.layout !== layout || scrolling() || detailZoomOpen || dialog.open) return;
+      wheelTurn = performance.now();
+      step(direction);
+    };
+    const remaining = wheelTurn + wheelTurnDelay - now;
+    if (remaining > 0) queuedWheelTurn = setTimeout(turn, remaining);
+    else turn();
   }, { passive: false });
   viewport.addEventListener('dragstart', (event) => event.preventDefault());
   viewport.addEventListener('pointerdown', (event) => {
