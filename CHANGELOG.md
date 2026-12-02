@@ -2,6 +2,10 @@
 
 Mynd was called KKomic through version 0.2.5. New versions are listed first.
 
+## 0.3.2
+
+- On Windows, moving the mouse over the reader shows the auto-hide controls and starts the countdown. Page turns by click or keyboard leave the controls and countdown alone in both docked and detached windows.
+
 ## 0.3.1
 
 - Made Extra Large grid covers 20% wider than Large.

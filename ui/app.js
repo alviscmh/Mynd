@@ -8,6 +8,20 @@
   const escape = (value) => String(value).replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
 
   const desktop = window.desktop;
+  const android = desktop?.platform === 'android';
+  if (android) {
+    if (!HTMLElement.prototype.showPopover) {
+      const message = document.createElement('p');
+      message.textContent = 'Update Android System WebView to open Mynd.';
+      app.replaceChildren(message);
+      return;
+    }
+    app.dataset.platform = 'android';
+    const style = document.createElement('link');
+    style.rel = 'stylesheet';
+    style.href = 'android.css';
+    document.head.append(style);
+  }
   const archiveFormats = new Set(['CBZ', 'CBR', 'PDF']);
   const wheelTurnDelay = 90;
   const libraryRoot = { id: 'libraries', title: 'Library folders', type: 'folder' };
@@ -19,7 +33,8 @@
   const children = (id) => childMap.get(id) || [];
   const descendants = (id) => children(id).flatMap((entry) => entry.type === 'folder' ? [entry, ...descendants(entry.id)] : [entry]);
   const initialPrefs = {
-    theme: 'purple', view: 'grid', sort: 'name', foldersFirst: true, mode: 'paged', layout: 'spread', defaultScale: 'height', hide: true, delay: 1.5, watch: true,
+    theme: 'purple', view: 'grid', sort: 'name', foldersFirst: true, mode: 'paged', layout: android ? 'single' : 'spread',
+    defaultScale: android ? 'fit' : 'height', hide: true, delay: 1.5, watch: true,
     doubleZoomStart: 175, wheelZoomStep: 10,
     startupComic: 'none', filmstripOpen: false,
     clickDelay: 250, titleLines: '2', textSize: 'small', filmSize: 'medium', coverSize: 'medium', listCoverSize: 'medium', coverGap: 'medium', coverStack: 'offset', splitRatio: 40,
@@ -50,7 +65,7 @@
   };
   const initialKeys = { left: 'ArrowLeft', right: 'ArrowRight', next: ' ', controls: 'h', focus: 'f' };
   const keyLabels = { left: 'Previous page', right: 'Next page', next: 'Advance page', controls: 'Show or hide controls', focus: 'Expand reader' };
-  const initialReader = { mode: 'paged', layout: 'spread', zoom: initialPrefs.defaultScale };
+  const initialReader = { mode: 'paged', layout: initialPrefs.layout, zoom: initialPrefs.defaultScale };
   const zoomSteps = [75, 100, 110, 125, 150, 175, 200, 250, 300, 400, 500];
   const fitModes = [['fit', 'Fit page'], ['width', 'Fit width'], ['height', 'Fit height'], ['fill', 'Fill window'], ['actual', 'Actual size']];
   const zooms = [...fitModes, ...zoomSteps.map((scale) => [String(scale), `${scale}%`])];
@@ -65,6 +80,7 @@
   let selectionAnchor = '';
   let visibleEntries = [];
   let hideTimer;
+  let lastReaderMouseMove;
   let filmMotionTimer;
   let dialogKind = '';
   let dialogTrigger;
@@ -736,7 +752,7 @@
         if (!image.src.endsWith(url)) image.src = url;
       }
     }
-    revealControls();
+    if (android) revealAndroidControls();
   }
 
   function manualZoom(value, point, animate = true, persist = true) {
@@ -792,7 +808,7 @@
       renderReader();
     }
     updateReadingProgress();
-    revealControls();
+    if (android) revealAndroidControls();
     save();
   }
 
@@ -870,15 +886,16 @@
     }
     state.current = id;
     if (isVolume(entry)) state.lastVolume = id;
-    if (role === 'main' && !state.detached && matchMedia('(max-width: 720px)').matches) state.workspace = 'reader';
+    if (role === 'main' && !state.detached && (android || matchMedia('(max-width: 720px)').matches)) state.workspace = 'reader';
     notice.textContent = '';
     renderReader();
     renderLibrary();
-    revealControls();
+    if (android) revealAndroidControls();
     save();
   }
 
   function showEntryMenu(trigger, x, y) {
+    if (android) return false;
     const entry = byId[trigger?.dataset.value];
     if (!entry || entry === libraryRoot || entry.type === 'image' || dialog.open) return false;
     cancelPageClick();
@@ -945,21 +962,43 @@
     if (hidden && document.activeElement?.closest('.reader-chrome')) document.activeElement.blur();
   }
 
-  function revealControls() {
+  function readerControlsInUse() {
+    return readerDock.dataset.filmMotion || dialog.open || scaleMenu.matches(':popover-open') || dropdown.matches(':popover-open');
+  }
+
+  function revealAndroidControls() {
     setControls(false);
     clearTimeout(hideTimer);
-    if (!state.prefs.hide || readerDock.dataset.filmMotion || dialog.open || scaleMenu.matches(':popover-open') || dropdown.matches(':popover-open')) return;
+    if (!state.prefs.hide || readerControlsInUse()) return;
     hideTimer = setTimeout(() => {
-      if (!stage.querySelector('.reader-chrome:hover, .reader-chrome :focus-visible') && !dialog.open) setControls(true);
+      if (!stage.querySelector('.reader-chrome :focus-visible') && !dialog.open) setControls(true);
     }, state.prefs.delay * 1000);
   }
 
+  function scheduleWindowsHide() {
+    clearTimeout(hideTimer);
+    if (!state.prefs.hide || lastReaderMouseMove === undefined || stage.dataset.hidden === 'true' || readerControlsInUse()) return;
+    const remaining = state.prefs.delay * 1000 - (performance.now() - lastReaderMouseMove);
+    if (remaining > 0) hideTimer = setTimeout(scheduleWindowsHide, Math.ceil(remaining));
+    else setControls(true);
+  }
+
+  function resetWindowsAutoHide() {
+    clearTimeout(hideTimer);
+    lastReaderMouseMove = undefined;
+    setControls(state.prefs.hide);
+  }
+
+  function resumeReaderAutoHide() {
+    if (android) revealAndroidControls();
+    else scheduleWindowsHide();
+  }
+
   function toggleControls() {
-    if (stage.dataset.hidden === 'true') revealControls();
-    else {
-      clearTimeout(hideTimer);
-      setControls(true);
-    }
+    if (android && stage.dataset.hidden === 'true') { revealAndroidControls(); return; }
+    clearTimeout(hideTimer);
+    lastReaderMouseMove = undefined;
+    setControls(stage.dataset.hidden !== 'true');
   }
 
   function showFolder(id) {
@@ -1084,7 +1123,7 @@
   dropdown.addEventListener('beforetoggle', (event) => {
     if (event.newState === 'closed') dropdownTrigger?.setAttribute('aria-expanded', 'false');
   });
-  dropdown.addEventListener('toggle', revealControls);
+  dropdown.addEventListener('toggle', resumeReaderAutoHide);
 
   const modes = [['paged', 'Paged'], ['continuous', 'Vertical scroll']];
   const layouts = [['single', 'Single page'], ['spread', 'Two-page spread']];
@@ -1105,10 +1144,10 @@
   function settingsPanelMarkup() {
     const prefs = state.prefs;
     const library = () => {
-      const sources = state.sources.map((id) => `<div class="source-row"><span>${icon('folder-open')}${escape(sourcePaths[id].path)}${sourcePaths[id].available ? '' : '<small class="source-offline">Unavailable</small>'}</span><button type="button" class="icon" data-action="remove-source" data-value="${id}" aria-label="Remove ${escape(byId[id].title)} from library" title="Remove folder from library">${icon('minus')}</button></div>`).join('');
+      const sources = state.sources.map((id) => `<div class="source-row"><span>${icon('folder-open')}${escape(android ? byId[id].title : sourcePaths[id].path)}${sourcePaths[id].available ? '' : '<small class="source-offline">Unavailable</small>'}</span><button type="button" class="icon" data-action="remove-source" data-value="${id}" aria-label="Remove ${escape(byId[id].title)} from library" title="Remove folder from library">${icon('minus')}</button></div>`).join('');
       return `<fieldset><legend>Library folders</legend>${sources || '<p class="dialog-note">No folders selected.</p>'}
         <button type="button" class="source-add" data-action="add-source">${icon('folder-plus')} Add folder</button>
-        <label>Watch for new and removed comics<input type="checkbox" data-setting="watch" ${prefs.watch ? 'checked' : ''}></label></fieldset>
+        ${android ? '' : `<label>Watch for new and removed comics<input type="checkbox" data-setting="watch" ${prefs.watch ? 'checked' : ''}></label>`}</fieldset>
         <fieldset><legend>Cover display</legend>${selectField('Library view', 'view', views, prefs.view)}${coverFields('grid')}${coverFields('list')}
         ${selectField('Title lines', 'titleLines', [['1', 'One line'], ['2', 'Two lines']], prefs.titleLines)}
         ${selectField('Series cover stack', 'coverStack', stackOptions, prefs.coverStack)}</fieldset>`;
@@ -1118,15 +1157,15 @@
         ${selectField('Text size', 'textSize', extendedSizes, prefs.textSize)}</fieldset>`,
       library,
       reader: () => `<fieldset><legend>Reader defaults</legend>${selectField('Comic to open on startup', 'startupComic', startupComics, prefs.startupComic)}${selectField('Reading mode', 'mode', modes, prefs.mode)}${selectField('Page layout', 'layout', layouts, prefs.layout)}${selectField('Default page scale', 'defaultScale', zooms, prefs.defaultScale)}</fieldset>
-        <fieldset><legend>Controls and previews</legend>${selectField('Double-click interval', 'clickDelay', clickDelays.map((delay) => [String(delay), delay + ' ms']), prefs.clickDelay)}
-        ${selectField('Double-click zoom level', 'doubleZoomStart', zoomSteps.map((level) => [String(level), level + '%']), prefs.doubleZoomStart)}
-        ${selectField('Wheel zoom step', 'wheelZoomStep', wheelZoomSteps.map((step) => [String(step), step + '%']), prefs.wheelZoomStep)}
+        <fieldset><legend>Controls and previews</legend>${selectField(android ? 'Double-tap interval' : 'Double-click interval', 'clickDelay', clickDelays.map((delay) => [String(delay), delay + ' ms']), prefs.clickDelay)}
+        ${selectField(android ? 'Double-tap zoom level' : 'Double-click zoom level', 'doubleZoomStart', zoomSteps.map((level) => [String(level), level + '%']), prefs.doubleZoomStart)}
+        ${android ? '' : selectField('Wheel zoom step', 'wheelZoomStep', wheelZoomSteps.map((step) => [String(step), step + '%']), prefs.wheelZoomStep)}
         ${selectField('Filmstrip size', 'filmSize', sizeOptions, prefs.filmSize)}
         <label>Auto-hide controls<input type="checkbox" data-setting="hide" ${prefs.hide ? 'checked' : ''}></label>${selectField('Hide after', 'delay', hideDelays.map((delay) => [String(delay), `${delay} ${delay === 1 ? 'second' : 'seconds'}`]), prefs.delay)}</fieldset>`,
       shortcuts: () => `<fieldset><legend>Keyboard shortcuts</legend>
         <label>Go to parent folder<kbd>Alt + ↑</kbd></label><label>Search library<kbd>Ctrl + F</kbd></label><label>Dismiss popup<kbd>Esc</kbd></label>
         <p class="dialog-note">Focus a shortcut field and press a key.</p>${Object.entries(keyLabels).map(([id, label]) => `<label>${label}<input type="text" readonly data-shortcut="${id}" value="${escape(showKey(state.keys[id]))}" aria-label="Shortcut for ${label.toLowerCase()}"></label>`).join('')}<p class="field-error" role="alert"></p></fieldset>`,
-      about: () => `<div class="about"><h3>Mynd</h3>${appVersion ? `<p class="about-version">${escape(appVersion)} Preview</p>` : ''}<p>Offline comic reader for Windows.</p><p class="dialog-note">Created by <a href="https://github.com/alviscmh" data-action="github-profile">alviscmh</a></p></div>`,
+      about: () => `<div class="about"><h3>Mynd</h3>${appVersion ? `<p class="about-version">${escape(appVersion)} Preview</p>` : ''}<p>Offline comic reader for ${android ? 'Android' : 'Windows'}.</p><p class="dialog-note">Created by <a href="https://github.com/alviscmh" data-action="github-profile">alviscmh</a></p></div>`,
     };
     const actions = settingsSection in sectionPreferences
       ? '<div class="dialog-actions"><button class="reset-defaults" type="button" data-action="reset-settings">Reset to defaults</button><button class="primary" type="button" data-action="close-dialog">Done</button></div>' : '';
@@ -1182,6 +1221,7 @@
   function resetSettingsSection() {
     const preferences = sectionPreferences[settingsSection];
     if (!preferences) return;
+    const wasAutoHide = state.prefs.hide;
     for (const key of preferences) state.prefs[key] = initialPrefs[key];
     if (settingsSection === 'shortcuts') state.keys = { ...initialKeys };
     const resetReader = settingsSection === 'reader';
@@ -1194,7 +1234,8 @@
     renderSettingsPanel();
     positionSelectionHighlight($('.settings-sections'));
     $('[data-action="reset-settings"]').focus({ preventScroll: true });
-    revealControls();
+    if (android) revealAndroidControls();
+    else if (state.prefs.hide !== wasAutoHide) resetWindowsAutoHide();
     save();
   }
 
@@ -1273,7 +1314,7 @@
     if (state.detached && workspace === 'reader') { desktop.request('focusReader').catch(showError); return; }
     state.workspace = workspace;
     renderReader();
-    revealControls();
+    if (android) revealAndroidControls();
   }
 
   function toggleScaleMenu() {
@@ -1288,7 +1329,7 @@
   scaleMenu.addEventListener('beforetoggle', (event) => {
     zoomPicker.setAttribute('aria-expanded', event.newState === 'open');
   });
-  scaleMenu.addEventListener('toggle', revealControls);
+  scaleMenu.addEventListener('toggle', resumeReaderAutoHide);
   function navigateOptions(event) {
     const menu = event.currentTarget;
     if (event.key === 'Escape' && menu.matches(':popover-open')) {
@@ -1493,7 +1534,11 @@
       desktop.request('detach', { detached: wantsDetach }).catch(showError);
       return;
     }
-    if (action === 'layout') { state.reader.layout = value; renderReader(); revealControls(); }
+    if (action === 'layout') {
+      state.reader.layout = value;
+      renderReader();
+      if (android) revealAndroidControls();
+    }
     if (action === 'filmstrip') {
       state.prefs.filmstripOpen = !state.prefs.filmstripOpen;
       renderFilmstrip();
@@ -1501,9 +1546,9 @@
       readerDock.dataset.filmMotion = state.prefs.filmstripOpen ? 'pull' : 'push';
       filmMotionTimer = setTimeout(() => {
         delete readerDock.dataset.filmMotion;
-        revealControls();
+        resumeReaderAutoHide();
       }, settleDuration + 10);
-      revealControls();
+      if (android) revealAndroidControls();
     }
     if (action === 'volume') { moveVolume(value === 'right' ? 1 : -1); return; }
     if (action === 'arrow') { step(value === 'right' ? 1 : -1); return; }
@@ -1553,7 +1598,9 @@
       renderReader(setting in initialReader);
       if (setting === 'textSize') positionSelectionHighlight($('.settings-sections'));
       if (setting === 'defaultScale' && current().pages) applyZoom();
-      revealControls();
+      if (android) revealAndroidControls();
+      else if (setting === 'hide') resetWindowsAutoHide();
+      else if (setting === 'delay') scheduleWindowsHide();
     } else if (control === 'sort') {
       state.prefs.sort = field.value;
       renderLibrary();
@@ -1606,10 +1653,13 @@
   zoomPill.addEventListener('wheel', (event) => {
     if (event.deltaY) wheelZoom(event);
   }, { passive: false });
-  stage.addEventListener('pointermove', revealControls);
-  stage.addEventListener('pointerdown', revealControls);
-  stage.addEventListener('pointerleave', revealControls);
-  stage.addEventListener('focusin', revealControls);
+  if (android) stage.addEventListener('focusin', revealAndroidControls);
+  else stage.addEventListener('pointermove', (event) => {
+    if (event.pointerType !== 'mouse' || (!event.movementX && !event.movementY) || !current().pages) return;
+    lastReaderMouseMove = performance.now();
+    setControls(false);
+    scheduleWindowsHide();
+  });
   dialog.addEventListener('close', () => {
     gridResize.disconnect();
     dialogResize.disconnect();
@@ -1617,7 +1667,7 @@
     if (dropdown.matches(':popover-open')) dropdown.hidePopover();
     if (dialogTrigger?.isConnected) dialogTrigger.focus({ preventScroll: true });
     else if (dialogKind === 'tag') $('[data-action="tag"]')?.focus({ preventScroll: true });
-    if (dialogKind !== 'tag' && dialogKind !== 'filter-dialog') revealControls();
+    if (!android || (dialogKind !== 'tag' && dialogKind !== 'filter-dialog')) resumeReaderAutoHide();
   });
   let backdropPressed = false;
   function isBackdrop(event) {
@@ -1643,18 +1693,18 @@
   }
 
   viewport.addEventListener('click', (event) => {
-    if (!event.target.closest('.comic-page') || event.ctrlKey || event.shiftKey || event.altKey || event.metaKey || suppressArtClick) return;
+    if ((!android && !event.target.closest('.comic-page')) || event.ctrlKey || event.shiftKey || event.altKey || event.metaKey || suppressArtClick) return;
     const now = performance.now();
     const pending = clickGesture;
     cancelPageClick();
-    if (pending && now - pending.at <= pending.interval && Math.hypot(event.clientX - pending.x, event.clientY - pending.y) <= 12) {
+    if (pending && now - pending.at <= pending.interval && Math.hypot(event.clientX - pending.x, event.clientY - pending.y) <= (android ? 28 : 12)) {
       event.preventDefault();
       doubleZoom(event);
       return;
     }
     if (pending) pending.act();
     const view = viewport.getBoundingClientRect();
-    const art = scrolling() ? event.target.getBoundingClientRect() : pages.getBoundingClientRect();
+    const art = android ? view : scrolling() ? event.target.getBoundingClientRect() : pages.getBoundingClientRect();
     const left = Math.max(art.left, view.left);
     const right = Math.min(art.right, view.right);
     const bottom = Math.min(art.bottom, view.bottom);
@@ -1662,11 +1712,49 @@
     const edge = Math.min(60, (right - left) * .17);
     const corner = event.clientY > bottom - 40 && (event.clientX < left + edge || event.clientX > right - edge);
     const delta = previous ? -1 : 1;
-    const act = () => { if (corner) moveVolume(delta); else step(delta); };
+    const center = Math.abs(event.clientX - (left + right) / 2) < (right - left) * .17;
+    const act = () => {
+      if (android && (center || scrolling() || viewport.dataset.pannable === 'true')) toggleControls();
+      else if (corner && !android) moveVolume(delta);
+      else step(delta);
+    };
     const interval = state.prefs.clickDelay;
     const timer = setTimeout(() => { clickGesture = null; act(); }, interval);
     clickGesture = { at: now, x: event.clientX, y: event.clientY, interval, timer, act };
   });
+  if (android) {
+    let swipe;
+    viewport.addEventListener('touchstart', (event) => {
+      swipe = null;
+      if (event.touches.length !== 1 || scrolling() || !current().pages || viewport.dataset.pannable === 'true') return;
+      const { clientX, clientY } = event.touches[0];
+      swipe = { x: clientX, y: clientY };
+    }, { passive: true });
+    viewport.addEventListener('touchcancel', () => { swipe = null; });
+    viewport.addEventListener('touchend', (event) => {
+      if (!swipe) return;
+      const { clientX, clientY } = event.changedTouches[0];
+      const dx = clientX - swipe.x;
+      const dy = clientY - swipe.y;
+      swipe = null;
+      if (Math.abs(dx) < 45 || Math.abs(dx) < Math.abs(dy) * 1.35) return;
+      if (event.cancelable) event.preventDefault();
+      step(dx < 0 ? 1 : -1);
+    }, { passive: false });
+
+    window.myndBack = () => {
+      const popover = [dropdown, scaleMenu, entryMenu].find((menu) => menu.matches(':popover-open'));
+      if (popover) popover.hidePopover();
+      else if (dialog.open) dialog.close();
+      else if (detailZoomOpen && state.workspace === 'reader') doubleZoom();
+      else if (state.workspace === 'reader') { setWorkspace('split'); save(); }
+      else if (state.folder !== 'libraries' && (state.sources.length !== 1 || state.folder !== state.sources[0])) {
+        showFolder(byId[state.folder]?.parent || 'libraries');
+        save();
+      } else return false;
+      return true;
+    };
+  }
   viewport.addEventListener('wheel', (event) => {
     if (!event.deltaY) return;
     if (detailZoomOpen && Math.abs(event.deltaY) >= Math.abs(event.deltaX)) {
@@ -1831,6 +1919,7 @@
     if (message.type === 'detaching') { detachPreparing = message.preparing; renderReader(false); }
     const patch = message.type === 'prepare-reader' ? message.state : message.patch;
     if (!patch) return;
+    const wasAutoHide = state.prefs.hide;
     cancelPageClick();
     if (Object.hasOwn(patch, 'current') && patch.current !== state.current) {
       openSequence++;
@@ -1848,6 +1937,8 @@
       }
     }
     normalizeReaderPreferences();
+    if (!android && state.prefs.hide !== wasAutoHide) resetWindowsAutoHide();
+    else if (!android && Object.hasOwn(patch.prefs ?? {}, 'delay')) scheduleWindowsHide();
     const keys = Object.keys(patch);
     const uiOnly = keys.every((key) => ['folder', 'filters', 'match', 'selected', 'catalog', 'groups', 'volumeTags'].includes(key));
     if (uiOnly) renderLibrary(false);
@@ -1867,6 +1958,7 @@
     $('.sort-box').innerHTML = dropdownField('Sort library', 'sort', sortOptions, state.prefs.sort, false, icon('arrow-down-wide-narrow'));
     $('.reader-mode').innerHTML = dropdownField('Reading mode', 'mode', modes, state.prefs.mode, true, icon('book-open'));
     app.dataset.role = role;
+    if (android) { renderLibrary(); renderReader(false); }
     if (!desktop) {
       renderLibrary();
       renderReader();
@@ -1879,6 +1971,7 @@
       role = initial.role;
       app.dataset.role = role;
       load(initial.state);
+      if (!android) resetWindowsAutoHide();
       lastSaved = structuredClone(state);
       desktop.onMessage(receive);
       if (initial.catalog) useCatalog(initial.catalog);
