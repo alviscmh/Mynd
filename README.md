@@ -33,7 +33,6 @@ Keep the extracted files together. Windows may show a SmartScreen prompt because
 
 ## Screenshots
 
-<details>
 <summary>Browse pages and read in a separate window</summary>
 
 **Find a page by its artwork.** The page browser lays out the whole chapter in a resizable thumbnail grid.
@@ -44,7 +43,6 @@ Keep the extracted files together. Windows may show a SmartScreen prompt because
 
 <img src="docs/screenshots/detached-reader.jpg" alt="Portrait Mynd Reader window showing Night Signal and the page filmstrip" width="450">
 
-</details>
 
 Found something that got in the way of reading? Tell us what you were trying to do in [GitHub Issues](https://github.com/alviscmh/Mynd/issues).
 
